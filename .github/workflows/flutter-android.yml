@@ -1,53 +1,52 @@
-name: Android APK (Flutter Debug, skeleton-friendly)
+name: Rice QC Android
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-android:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Java
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Install Flutter
-        uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.22.0'
-          channel: 'stable'
-
-      # Nếu bạn lỡ upload code trong thư mục rice_qc_skeleton/,
-      # bước này sẽ copy nó ra gốc repo trước khi build
-      - name: Bring skeleton to repo root (if needed)
+          flutter-version: '3.38.5'
+          channel: stable
+          cache: true
+      - name: Prepare Android project in a clean directory
         run: |
-          if [ -d "rice_qc_skeleton" ]; then
-            cp -R rice_qc_skeleton/* .
-          fi
-
-      # Tạo phần Android nếu thiếu và ép tên project hợp lệ
-      - name: Create missing Android project files
+          flutter create --no-pub --platforms=android --org com.company --project-name rice_qc build_app
+          cp -R rice_qc_skeleton/{android,lib,assets,test,pubspec.yaml} build_app/
+          cd build_app
+          flutter pub get
+      - name: Analyze Dart
+        working-directory: build_app
+        run: flutter analyze --no-pub --no-fatal-infos lib test/sample_log_test.dart
+      - name: Test manual counts and simulated data separation
+        working-directory: build_app
+        run: flutter test --no-pub test/sample_log_test.dart
+      - name: Build and checksum Android debug APK
+        working-directory: build_app
         run: |
-          flutter --version
-          if [ ! -f "pubspec.yaml" ]; then
-            flutter create . --platforms=android --project-name rice_qc --org com.company
-          elif [ ! -d "android" ] || [ ! -f "android/app/build.gradle" ]; then
-            flutter create . --platforms=android --project-name rice_qc
-          fi
-
-      - name: Flutter pub get
-        run: flutter pub get
-
-      - name: Build debug APK
-        run: flutter build apk --debug
-
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+          flutter build apk --debug --no-pub
+          cd build/app/outputs/flutter-apk
+          sha256sum app-debug.apk > app-debug.apk.sha256
+          unzip -tq app-debug.apk
+      - uses: actions/upload-artifact@v4
         with:
-          name: app-debug-apk
-          path: build/app/outputs/flutter-apk/app-debug.apk
+          name: rice-qc-debug
+          path: |
+            build_app/build/app/outputs/flutter-apk/app-debug.apk
+            build_app/build/app/outputs/flutter-apk/app-debug.apk.sha256
+          if-no-files-found: error
+          retention-days: 14
