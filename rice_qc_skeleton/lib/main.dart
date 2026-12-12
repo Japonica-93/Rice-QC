@@ -1,209 +1,239 @@
 import 'dart:io';
-import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'services/analyzer.dart';
 import 'widgets/boxes_painter.dart';
-import 'data/labels.dart';
 
-void main() {
-  WidgetsFlutterBinding.ensureInitialized();
-  runApp(const RiceQcApp());
-}
+void main() => runApp(const RiceQcApp());
 
 class RiceQcApp extends StatelessWidget {
   const RiceQcApp({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final ThemeData base = ThemeData.light();
-    const primaryGreen = Color(0xFF0B7D3A); // close to logo green
-    return MaterialApp(
-      title: 'rICE qc',
-      theme: base.copyWith(
-        colorScheme: base.colorScheme.copyWith(
-          primary: primaryGreen,
-          secondary: primaryGreen,
-        ),
-        appBarTheme: const AppBarTheme(backgroundColor: primaryGreen, foregroundColor: Colors.white),
-        floatingActionButtonTheme: const FloatingActionButtonThemeData(backgroundColor: primaryGreen),
-      ),
-      home: const HomePage(),
-      debugShowCheckedModeBanner: false,
-    );
-  }
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'Rice QC',
+    debugShowCheckedModeBanner: false,
+    theme: ThemeData(colorSchemeSeed: const Color(0xff14623f), useMaterial3: true),
+    home: const HomePage(),
+  );
 }
 
-enum SampleType { rice, paddy }
+const _names = {
+  'good': 'Hạt tốt', 'broken': 'Hạt gãy', 'chalky_belly': 'Bạc bụng',
+  'yellow': 'Hạt vàng', 'damaged': 'Hư hỏng', 'impurity': 'Tạp chất',
+  'mixed_variety': 'Lẫn giống', 'immature_green': 'Hạt xanh non',
+  'chalky_or_light': 'Bạc hoặc nhẹ', 'cracked': 'Nứt',
+  'sprouted': 'Nảy mầm', 'empty_shriveled': 'Lép', 'odd_shape': 'Dị dạng',
+};
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
-
   @override
   State<HomePage> createState() => _HomePageState();
 }
 
 class _HomePageState extends State<HomePage> {
-  final ImagePicker _picker = ImagePicker();
-  SampleType _type = SampleType.rice;
-  File? _imageFile;
-  List<Detection> _detections = [];
-  bool _isAnalyzing = false;
-  final Analyzer _analyzer = Analyzer();
+  final _picker = ImagePicker();
+  final _zoom = TransformationController();
+  SampleLog _log = SampleLog(SampleType.rice);
+  File? _photo;
+  double _ratio = 1;
+  String _label = 'good';
+  bool _busy = false;
+  bool _dirty = false;
 
-  Future<void> _pickImage(ImageSource source) async {
-    final XFile? x = await _picker.pickImage(source: source, imageQuality: 95);
-    if (x == null) return;
-    setState(() {
-      _imageFile = File(x.path);
-      _detections = [];
-    });
+  @override
+  void dispose() {
+    _zoom.dispose();
+    super.dispose();
   }
 
-  Future<void> _analyze() async {
-    if (_imageFile == null) return;
-    setState(() => _isAnalyzing = true);
-    try {
-      final dets = await _analyzer.analyze(_imageFile!, _type);
-      setState(() => _detections = dets);
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Analyze failed: $e'))
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isAnalyzing = false);
-    }
-  }
-
-  Future<void> _saveResult() async {
-    if (_imageFile == null) return;
-    final dir = await getApplicationDocumentsDirectory();
-    final ts = DateTime.now().millisecondsSinceEpoch;
-    final out = File('${dir.path}/result_$ts.txt');
-    // simple save of counts as demo
-    final counts = <String, int>{};
-    for (final d in _detections) {
-      counts[d.label] = (counts[d.label] ?? 0) + 1;
-    }
-    final total = _detections.length;
-    final buf = StringBuffer()
-      ..writeln('rICE qc result @ ${DateTime.now()}')
-      ..writeln('type=${_type.name}, total_detections=$total')
-      ..writeln('counts=$counts');
-    await out.writeAsString(buf.toString());
+  void _notice(String text) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Saved summary to ${out.path}'))
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
   }
+
+  Future<bool> _mayReset() async {
+    if (!_dirty) return true;
+    return await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Bỏ các điểm chưa lưu?'),
+        content: const Text('Ở lại để lưu kết quả trước khi đổi mẫu hoặc chế độ.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Ở lại')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Bỏ và đổi')),
+        ],
+      ),
+    ) ?? false;
+  }
+
+  void _reset(SampleType type, {bool simulate = false}) {
+    _zoom.value = Matrix4.identity();
+    _log = SampleLog(type, simulated: simulate);
+    _label = 'good';
+    _dirty = false;
+  }
+
+  Future<void> _switch(SampleType type, {bool simulate = false}) async {
+    if (_busy || !await _mayReset() || !mounted) return;
+    setState(() => _reset(type, simulate: simulate));
+  }
+
+  Future<void> _pick(ImageSource source) async {
+    if (_busy || !await _mayReset() || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final picked = await _picker.pickImage(source: source, maxWidth: 2560, maxHeight: 2560);
+      if (picked == null || !mounted) return;
+      final file = File(picked.path);
+      final decoded = await decodeImageFromList(await file.readAsBytes());
+      final ratio = decoded.width / decoded.height;
+      decoded.dispose();
+      if (!mounted) return;
+      setState(() {
+        _photo = file;
+        _ratio = ratio;
+        _reset(_log.type);
+      });
+    } catch (_) {
+      _notice('Không thể mở ảnh. Hãy kiểm tra camera hoặc chọn ảnh khác.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _save() async {
+    if (_busy || !_log.canSave) return;
+    setState(() => _busy = true);
+    try {
+      final now = DateTime.now();
+      final text = _log.report(now);
+      final dir = await getApplicationDocumentsDirectory();
+      final name = 'rice_qc_${now.millisecondsSinceEpoch}.txt';
+      await File('${dir.path}/$name').writeAsString(text, flush: true);
+      if (mounted) setState(() => _dirty = false);
+      _notice('Đã lưu $name trong thư mục riêng của ứng dụng.');
+    } catch (_) {
+      _notice('Chưa lưu được. Các điểm vẫn được giữ trên màn hình.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Widget _canvas(File file) => Center(
+    child: AspectRatio(
+      aspectRatio: _ratio,
+      child: InteractiveViewer(
+        transformationController: _zoom,
+        maxScale: 8,
+        child: LayoutBuilder(builder: (context, bounds) {
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: _busy || _log.simulated ? null : (tap) {
+              final p = tap.localPosition;
+              setState(() {
+                _log.mark(Offset(p.dx / bounds.maxWidth, p.dy / bounds.maxHeight), _label);
+                _dirty = _log.canSave;
+              });
+            },
+            child: ClipRect(child: Stack(fit: StackFit.expand, children: [
+              Image.file(file, fit: BoxFit.contain, gaplessPlayback: false),
+              CustomPaint(painter: BoxesPainter(_log.items)),
+            ])),
+          );
+        }),
+      ),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
-    final size = MediaQuery.of(context).size;
+    final sim = _log.simulated;
+    final counts = _log.counts;
+    final photo = _photo;
     return Scaffold(
       appBar: AppBar(
-        title: Row(
-          children: [
-            Image.asset('assets/logo-aan.png', height: 28),
-            const SizedBox(width: 8),
-            const Text('rICE qc'),
-          ],
-        ),
-      ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(8.0),
-            child: ToggleButtons(
-              isSelected: [_type == SampleType.rice, _type == SampleType.paddy],
-              onPressed: (i) => setState(() => _type = i == 0 ? SampleType.rice : SampleType.paddy),
-              children: const [
-                Padding(padding: EdgeInsets.symmetric(horizontal: 16), child: Text('GẠO')),
-                Padding(padding: EdgeInsets.symmetric(horizontal: 16), child: Text('LÚA')),
-              ],
-            ),
+        title: const Text('Rice QC'),
+        leading: Padding(padding: const EdgeInsets.all(10), child: Image.asset('assets/logo-aan.png')),
+        actions: [
+          if (photo != null) TextButton(
+            onPressed: _busy ? null : () => _switch(_log.type, simulate: !sim),
+            child: Text(sim ? 'Đếm thủ công' : 'Mô phỏng'),
           ),
-          Expanded(
-            child: Center(
-              child: _imageFile == null
-                  ? const Text('Chụp hoặc chọn ảnh mẫu để phân tích', style: TextStyle(fontSize: 16))
-                  : Stack(
-                      children: [
-                        Positioned.fill(
-                          child: Image.file(_imageFile!, fit: BoxFit.contain),
-                        ),
-                        if (_detections.isNotEmpty)
-                          Positioned.fill(
-                            child: CustomPaint(
-                              painter: BoxesPainter(_detections),
-                            ),
-                          ),
-                        if (_isAnalyzing)
-                          Positioned.fill(
-                            child: Container(
-                              color: Colors.black.withOpacity(0.25),
-                              child: const Center(child: CircularProgressIndicator()),
-                            ),
-                          )
-                      ],
-                    ),
-            ),
-          ),
-          if (_detections.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.all(8),
-              child: Wrap(
-                spacing: 12,
-                runSpacing: 6,
-                children: _summaryChips(_detections),
-              ),
-            ),
-          const SizedBox(height: 8),
         ],
       ),
-      bottomNavigationBar: Padding(
-        padding: const EdgeInsets.all(12.0),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
-          children: [
-            ElevatedButton.icon(
-              onPressed: () => _pickImage(ImageSource.camera),
-              icon: const Icon(Icons.photo_camera),
-              label: const Text('Chụp'),
+      body: SafeArea(child: Column(children: [
+        Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+          for (final type in SampleType.values)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: ChoiceChip(
+                label: Text(type == SampleType.rice ? 'Gạo' : 'Lúa'),
+                selected: _log.type == type,
+                onSelected: _busy ? null : (selected) { if (selected) _switch(type); },
+              ),
             ),
-            ElevatedButton.icon(
-              onPressed: () => _pickImage(ImageSource.gallery),
-              icon: const Icon(Icons.photo_library),
-              label: const Text('Chọn ảnh'),
-            ),
-            ElevatedButton.icon(
-              onPressed: (_imageFile != null && !_isAnalyzing) ? _analyze : null,
-              icon: const Icon(Icons.analytics),
-              label: const Text('Phân tích'),
-            ),
-            ElevatedButton.icon(
-              onPressed: _detections.isNotEmpty ? _saveResult : null,
-              icon: const Icon(Icons.save_alt),
-              label: const Text('Lưu'),
-            ),
-          ],
+          const SizedBox(width: 10),
+          Text('${_log.total} điểm', style: Theme.of(context).textTheme.titleMedium),
+        ]),
+        if (_busy) const LinearProgressIndicator(),
+        if (sim) const ColoredBox(
+          color: Color(0xffffe5ad),
+          child: SizedBox(width: double.infinity, child: Padding(
+            padding: EdgeInsets.all(6),
+            child: Text('MÔ PHỎNG • Dữ liệu minh họa, không dùng đánh giá mẫu.',
+              textAlign: TextAlign.center, style: TextStyle(color: Color(0xff672f00))),
+          )),
         ),
-      ),
+        Expanded(child: photo == null
+          ? const Center(child: Padding(padding: EdgeInsets.all(24), child: Text(
+              'Chụp hoặc chọn ảnh mẫu để đếm thủ công.\nChọn nhóm rồi chạm từng hạt trên ảnh.',
+              textAlign: TextAlign.center)))
+          : _canvas(photo)),
+        if (photo != null) ...[
+          if (!sim) const Text('Chạm để đếm • Dùng hai ngón tay để phóng to',
+            textAlign: TextAlign.center, style: TextStyle(fontSize: 12)),
+          SizedBox(height: 54, child: ListView(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            scrollDirection: Axis.horizontal,
+            children: [
+              for (final label in _log.labels)
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoiceChip(
+                    selected: !sim && _label == label,
+                    onSelected: sim || _busy ? null : (_) => setState(() => _label = label),
+                    label: Text('${_names[label] ?? label} · ${counts[label] ?? 0} (${_log.percent(counts[label] ?? 0)}%)'),
+                  ),
+                ),
+            ],
+          )),
+        ],
+        Padding(padding: const EdgeInsets.only(bottom: 6), child: Row(children: [
+          _action(Icons.photo_camera_outlined, 'Chụp', () => _pick(ImageSource.camera)),
+          _action(Icons.photo_library_outlined, 'Chọn ảnh', () => _pick(ImageSource.gallery)),
+          _action(Icons.undo, 'Hoàn tác', !_log.canSave ? null : () => setState(() {
+            _log.undo();
+            _dirty = _log.canSave;
+          })),
+          _action(Icons.save_outlined, 'Lưu', _log.canSave ? _save : null),
+        ])),
+      ])),
     );
   }
 
-  List<Widget> _summaryChips(List<Detection> dets) {
-    final counts = <String, int>{};
-    for (final d in dets) {
-      counts[d.label] = (counts[d.label] ?? 0) + 1;
-    }
-    final total = dets.length;
-    return counts.entries.map((e) {
-      final pct = (e.value / max(total, 1) * 100).toStringAsFixed(1);
-      return Chip(label: Text('${e.key}: ${e.value} (${pct}%)'));
-    }).toList();
-  }
+  Widget _action(IconData icon, String text, VoidCallback? action) => Expanded(
+    child: TextButton(
+      onPressed: _busy ? null : action,
+      style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2)),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Icon(icon),
+        Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+      ]),
+    ),
+  );
 }
