@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'services/analyzer.dart';
+import 'history.dart';
 import 'widgets/boxes_painter.dart';
 
 void main() => runApp(const RiceQcApp());
@@ -18,14 +19,6 @@ class RiceQcApp extends StatelessWidget {
     home: const HomePage(),
   );
 }
-
-const _names = {
-  'good': 'Hạt tốt', 'broken': 'Hạt gãy', 'chalky_belly': 'Bạc bụng',
-  'yellow': 'Hạt vàng', 'damaged': 'Hư hỏng', 'impurity': 'Tạp chất',
-  'mixed_variety': 'Lẫn giống', 'immature_green': 'Hạt xanh non',
-  'chalky_or_light': 'Bạc hoặc nhẹ', 'cracked': 'Nứt',
-  'sprouted': 'Nảy mầm', 'empty_shriveled': 'Lép', 'odd_shape': 'Dị dạng',
-};
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -106,17 +99,38 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Future<void> _save() async {
-    if (_busy || !_log.canSave) return;
+  Future<void> _showHistory() async {
+    if (_busy) return;
     setState(() => _busy = true);
     try {
-      final now = DateTime.now();
-      final text = _log.report(now);
+      final history = await LocalHistory.load(await getApplicationDocumentsDirectory());
+      if (!mounted) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(builder: (_) => HistoryPage(history)),
+      );
+    } catch (_) {
+      _notice('Không mở được lịch sử. Vui lòng thử lại.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _save() async {
+    if (_busy || !_dirty || !_log.canSave) return;
+    setState(() => _busy = true);
+    try {
+      final code = await askCode(context);
+      if (code == null || !mounted) return;
       final dir = await getApplicationDocumentsDirectory();
-      final name = 'rice_qc_${now.millisecondsSinceEpoch}.txt';
-      await File('${dir.path}/$name').writeAsString(text, flush: true);
-      if (mounted) setState(() => _dirty = false);
-      _notice('Đã lưu $name trong thư mục riêng của ứng dụng.');
+      await saveManual(dir, _log, code, DateTime.now());
+      if (!mounted) return;
+      setState(() => _dirty = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Đã lưu mẫu $code'),
+        action: SnackBarAction(label: 'Xem', onPressed: _showHistory),
+      ));
+    } on FormatException {
+      _notice('Mã mẫu đã có. Hãy dùng mã khác để giữ cả hai kết quả.');
     } catch (_) {
       _notice('Chưa lưu được. Các điểm vẫn được giữ trên màn hình.');
     } finally {
@@ -160,6 +174,8 @@ class _HomePageState extends State<HomePage> {
         title: const Text('Rice QC'),
         leading: Padding(padding: const EdgeInsets.all(10), child: Image.asset('assets/logo-aan.png')),
         actions: [
+          IconButton(tooltip: 'Lịch sử mẫu', onPressed: _busy ? null : _showHistory,
+            icon: const Icon(Icons.history)),
           if (photo != null) TextButton(
             onPressed: _busy ? null : () => _switch(_log.type, simulate: !sim),
             child: Text(sim ? 'Đếm thủ công' : 'Mô phỏng'),
@@ -207,7 +223,7 @@ class _HomePageState extends State<HomePage> {
                   child: ChoiceChip(
                     selected: !sim && _label == label,
                     onSelected: sim || _busy ? null : (_) => setState(() => _label = label),
-                    label: Text('${_names[label] ?? label} · ${counts[label] ?? 0} (${_log.percent(counts[label] ?? 0)}%)'),
+                    label: Text('${grainNames[label] ?? label} · ${counts[label] ?? 0} (${_log.percent(counts[label] ?? 0)}%)'),
                   ),
                 ),
             ],
@@ -220,7 +236,7 @@ class _HomePageState extends State<HomePage> {
             _log.undo();
             _dirty = _log.canSave;
           })),
-          _action(Icons.save_outlined, 'Lưu', _log.canSave ? _save : null),
+          _action(Icons.save_outlined, 'Lưu', _log.canSave && _dirty ? _save : null),
         ])),
       ])),
     );
