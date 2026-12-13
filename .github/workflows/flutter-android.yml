@@ -2,6 +2,12 @@ name: Rice QC Android
 
 on:
   workflow_dispatch:
+    inputs:
+      public_photos:
+        description: Check five public rice photos (optional 16 MB download)
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,7 +38,24 @@ jobs:
       - name: Analyze Dart
         working-directory: build_app
         run: flutter analyze --no-pub --no-fatal-infos lib test/sample_log_test.dart
-      - name: Test manual counts and simulated data separation
+      - name: Fetch and verify optional public test images
+        if: inputs.public_photos
+        run: |
+          mkdir -p "$RUNNER_TEMP/rice-fixtures"
+          cd "$RUNNER_TEMP/rice-fixtures"
+          base=https://raw.githubusercontent.com/NikhilKP631197/Count-Total-Rice-Grains-Total-Broken-Rice-Grains/f680330c67cc31f1ba25a89dfb786286eb26328c/data/test
+          for i in 1 2 3 4 5; do
+            curl --fail --silent --show-error --retry 2 --max-time 60 "$base/image_$i.jpg" -o "image_$i.jpg"
+          done
+          sha256sum -c - <<'SUMS'
+          be193f569057905a524e3c992f4cbbf1f2d71b864b84b1ed7f163e910362ed24  image_1.jpg
+          0920d546d2ac6cd7ce615fdfe6b230d94ec05c731e39be540cb15512201c1674  image_2.jpg
+          a1c948c8a6bd72c1987af3be3c996d91b1ccb134a7f0f1841505befb6ec8c704  image_3.jpg
+          d83b30541069bad671a0ccce3b514af40b9b67e6fd93330532ae89059d57a390  image_4.jpg
+          5774c32aa67a526f2a141306f9a98da0d22626be03977622fa0fc79aec1e60f0  image_5.jpg
+          SUMS
+          echo "RICE_QC_FIXTURES=$RUNNER_TEMP/rice-fixtures" >> "$GITHUB_ENV"
+      - name: Test detection, review, manual counting and export
         working-directory: build_app
         run: flutter test --no-pub test/sample_log_test.dart
       - name: Build and checksum Android debug APK

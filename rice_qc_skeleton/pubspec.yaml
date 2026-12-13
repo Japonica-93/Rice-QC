@@ -1,7 +1,7 @@
 name: rice_qc
-description: Offline manual rice and paddy annotation with a separate simulation mode.
+description: Offline rice and paddy photo annotation with optional grain location suggestions.
 publish_to: "none"
-version: 0.3.0+3
+version: 0.4.0+4
 
 environment:
   sdk: ">=3.10.0 <4.0.0"
