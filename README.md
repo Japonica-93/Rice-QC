@@ -2,13 +2,17 @@
 
 **Đếm hạt trên ảnh lúa và gạo • Android • Flutter**
 
-Rice QC helps field teams label individual grains on a phone. Tap each grain to record a category, compare counts and export a local text report. Manual counts and the simulated overlay are separate. No trained classifier is bundled.
+Rice QC helps field teams label individual grains on a phone. Use offline location suggestions or mark grains by hand. Only user-reviewed labels enter saved reports, sample history and CSV exports. The simulation stays separate. The app has no trained defect classifier.
 
 ## Sử dụng
 
-1. Chọn loại mẫu, mở ảnh rồi chọn nhóm hạt cần đánh dấu.
-2. Phóng to và chạm từng hạt. Dùng **Hoàn tác** nếu đếm nhầm.
-3. Bấm **Lưu** trước khi đổi mẫu. Báo cáo ghi số điểm, tỷ lệ theo số điểm và tọa độ tương đối. Người dùng tự xác định từng nhóm hạt.
+1. Chọn **Gạo** hoặc **Lúa**. Rải hạt cách nhau trên nền xanh đậm hoặc đen nhám. Chụp thẳng từ trên xuống, đủ sáng và chừa viền trống.
+2. Bấm **Dò hạt** trước khi đánh dấu. Các vòng vàng là vị trí chờ kiểm tra. Ảnh được xử lý ngay trên điện thoại.
+3. Phóng to bằng hai ngón. Chọn nhóm rồi chạm vòng vàng để xác nhận. Chạm hạt bị bỏ sót để thêm, nhấn giữ một điểm để xóa.
+4. Nếu các hạt còn lại cùng nhóm, kiểm tra nhóm đã chọn rồi bấm **Duyệt hết** và xác nhận. **Bỏ gợi ý** chỉ bỏ các vòng vàng. **Hoàn tác** khôi phục thao tác gần nhất.
+5. Khi hết vòng vàng, bấm **Lưu** và nhập mã mẫu. Mở **Lịch sử mẫu** để lọc và xuất CSV.
+
+Có thể bỏ qua **Dò hạt** và chạm để đếm thủ công ngay từ đầu. Ảnh có hạt chồng lên nhau, bị cắt ở mép, quá tối hoặc chói sáng dễ đếm sai. Người kiểm tự quyết định nhóm hạt.
 
 **Giới hạn.** Ba hạt tốt và một hạt gãy cho kết quả 25% hạt gãy theo số đếm. Không dùng tỷ lệ này thay cho tỷ lệ theo khối lượng. Chế độ mô phỏng chỉ để thử giao diện.
 
@@ -29,6 +33,8 @@ flutter build apk --debug --no-pub
 ```
 
 The APK is in `build_app/build/app/outputs/flutter-apk/app-debug.apk`. The [manual Android workflow](https://github.com/Japonica-93/Rice-QC/actions/workflows/flutter-android.yml) also generates a SHA-256 checksum. This is a debug build for testing.
+
+The optional **Check five public rice photos** workflow input downloads [five external JPEGs](https://github.com/NikhilKP631197/Count-Total-Rice-Grains-Total-Broken-Rice-Grains/tree/f680330c67cc31f1ba25a89dfb786286eb26328c/data/test) to the temporary runner directory and checks SHA-256 digests before decoding. Set `RICE_QC_FIXTURES` to a local directory containing `image_1.jpg` through `image_5.jpg` to repeat this smoke test locally. It verifies image processing and review boundaries. It does not measure accuracy. No test photos are bundled with the app.
 
 ## Contributions
 
