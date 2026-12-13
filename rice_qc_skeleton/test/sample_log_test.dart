@@ -1,12 +1,135 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+import 'package:rice_qc/services/grain_detector.dart';
 import 'package:rice_qc/history.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rice_qc/main.dart';
 import 'package:rice_qc/services/analyzer.dart';
 
+GrainFrame tray(List<(int, int, int, int, int)> grains, {int base = 18}) {
+  const w = 256;
+  const h = 160;
+  final pixels = Uint8List(w * h * 4);
+  for (var y = 0; y < h; y++) {
+    for (var x = 0; x < w; x++) {
+      final k = 4 * (y * w + x);
+      final v = base + x ~/ 16;
+      pixels[k] = pixels[k + 1] = v;
+      pixels[k + 2] = v + 15;
+      pixels[k + 3] = 255;
+      for (final (cx, cy, rx, ry, light) in grains) {
+        final dx = (x - cx) / rx;
+        final dy = (y - cy) / ry;
+        if (dx * dx + dy * dy <= 1) {
+          pixels[k] = pixels[k + 1] = light;
+          pixels[k + 2] = light - 30;
+        }
+      }
+    }
+  }
+  return (width: w, height: h, rgba: pixels);
+}
+
 void main() {
+  test('returns normalized centers, ignoring dust and partially cropped grains', () {
+    final frame = tray([
+      (38, 30, 14, 5, 228), (98, 72, 5, 15, 193),
+      (194, 115, 13, 6, 147), (1, 40, 10, 4, 208),
+    ]);
+    final dust = 4 * (70 * frame.width + 140);
+    frame.rgba.fillRange(dust, dust + 3, 255);
+    final hits = findGrains(frame);
+    expect(hits, hasLength(3));
+    for (final (x, y) in [(38, 30), (98, 72), (194, 115)]) {
+      expect(hits.where((p) => (p.dx * frame.width - x).abs() < 1 &&
+          (p.dy * frame.height - y).abs() < 1), hasLength(1));
+    }
+  });
+
+  test('separates two grains with a narrow contact', () {
+    final hits = findGrains(tray([(80, 55, 14, 6, 210), (107, 55, 14, 6, 210)]));
+    expect(hits, hasLength(2));
+    expect(hits.first.dx * 256, closeTo(80, 1));
+    expect(hits.last.dx * 256, closeTo(107, 1));
+  });
+
+  test('rejects blank, low contrast, overly bright, dense and invalid frames', () {
+    expect(findGrains(tray([])), isEmpty);
+    expect(findGrains(tray([(120, 50, 11, 4, 41)])), isEmpty);
+    expect(findGrains(tray([(120, 50, 11, 4, 240)], base: 165)), isEmpty);
+    expect(findGrains(tray([(128, 80, 119, 70, 221)])), isEmpty);
+    expect(findGrains((width: 100, height: 100, rgba: Uint8List(2))), isEmpty);
+  });
+
+  const a = Offset(0.2, 0.4);
+  const b = Offset(0.7, 0.3);
+  const c = Offset(0.5, 0.6);
+  test('unreviewed points cannot be counted twice or exported', () {
+    final log = SampleLog(SampleType.rice)..suggest([a, a, b, const Offset(-1, 0)]);
+    expect(log.total, 0);
+    expect(log.remaining, 2);
+    log.suggest([c]);
+    log.mark(a, 'good');
+    log.mark(a, 'good');
+    expect(log.remaining, 1);
+    expect(log.counts, {'good': 1});
+    expect(log.canSave, isFalse);
+    expect(() => log.report(DateTime.now()), throwsStateError);
+    log.reject(0);
+    expect(log.canSave, isTrue);
+    expect(log.canScan, isFalse);
+    log.undo();
+    expect(log.pending, [b]);
+    log.undo();
+    expect(log.pending, [a, b]);
+    expect(log.total, 0);
+  });
+
+  test('batch review, missed marks, deletion and discard undo independently', () {
+    final log = SampleLog(SampleType.paddy)..suggest([a, b]);
+    log.mark(c, 'sprouted');
+    log.finishReview('broken');
+    expect(log.remaining, 2);
+    log.finishReview('good');
+    expect(log.counts, {'sprouted': 1, 'good': 2});
+    final saved = SavedSample.parse(log.report(DateTime.utc(2026)), 'QC-456');
+    expect(saved.total, 3);
+    log.removeMark(1);
+    expect(log.total, 2);
+    log.undo();
+    expect(log.total, 3);
+    log.undo();
+    expect(log.pending, [a, b]);
+    log.finishReview(null);
+    expect(log.counts, {'sprouted': 1});
+    expect(log.canSave, isTrue);
+    log.undo();
+    expect(log.canSave, isFalse);
+    final demo = SampleLog(SampleType.rice, simulated: true)..suggest([a, b]);
+    demo.removeMark(0);
+    expect(demo.pending, isEmpty);
+    expect(demo.total, 24);
+  });
+
+  // Optional, local JPEGs only. The app and normal tests need no network.
+  final photos = Platform.environment['RICE_QC_FIXTURES'];
+  if (photos != null) {
+    for (var i = 1; i <= 5; i++) {
+      test('public photo $i decodes and yields reviewable locations', () async {
+        final data = await File('$photos/image_$i.jpg').readAsBytes();
+        final hits = await scanPhoto(data, 1.5);
+        expect(hits, isNotEmpty);
+        expect(hits.every((p) => p.dx > 0 && p.dx < 1 && p.dy > 0 && p.dy < 1), isTrue);
+        final review = SampleLog(SampleType.rice)..suggest(hits);
+        expect(review.remaining, hits.length);
+        expect(review.total, 0);
+        expect(review.canSave, isFalse);
+        debugPrint('Public photo $i produced ${hits.length} suggestions before review.');
+      });
+    }
+  }
   test('counts marked grains and reports deterministic percentages', () {
     final log = SampleLog(SampleType.rice);
     for (final x in [0.2, 0.4, 0.6]) {
